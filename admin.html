@@ -226,93 +226,215 @@
       );
     };
 
+    // ===== Helpers BI =====
+    const PERDIDOS = ['Rechazado', 'Cancelado', 'Expirado'];
+    const esPerdido = s => PERDIDOS.includes(s.estatus);
+    const esActivo = s => s.estatus !== 'Dispersado' && !esPerdido(s);
+    // Fecha "de cierre": dispersión / resolución; para leads abiertos, la de registro (igual que el tablero del agente)
+    const fechaEfectiva = s => parseDate(s.estatus === 'Dispersado' ? (s.fecha_dispersion || s.fecha) : esPerdido(s) ? (s.fecha_resolucion || s.fecha) : s.fecha);
+    const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const rangoPreset = (p) => {
+      const h = new Date(), y = h.getFullYear(), m = h.getMonth();
+      if (p === 'mes') return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 0))];
+      if (p === 'mes_ant') return [ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))];
+      if (p === 'quincena') return h.getDate() <= 15 ? [ymd(new Date(y, m, 1)), ymd(new Date(y, m, 15))] : [ymd(new Date(y, m, 16)), ymd(new Date(y, m + 1, 0))];
+      if (p === '7d') return [ymd(new Date(y, m, h.getDate() - 6)), ymd(h)];
+      if (p === '30d') return [ymd(new Date(y, m, h.getDate() - 29)), ymd(h)];
+      return ['', ''];
+    };
+    const descargarCSV = (nombre, headers, rows) => {
+      const esc = v => { const t = String(v == null ? '' : v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+      const csv = '\uFEFF' + [headers, ...rows].map(r => r.map(esc).join(',')).join('\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      const a = document.createElement('a'); a.href = url; a.download = nombre;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+    };
+    const colorPct = (p) => p == null ? '#94a3b8' : p >= 100 ? '#10b981' : p >= 70 ? '#f59e0b' : '#ef4444';
+
     const AdminDashboard = ({ user }) => {
       const [allSales, setAllSales] = useState([]);
+      const [agentes, setAgentes] = useState([]);
       const [loading, setLoading] = useState(true);
-      
-      const [selectedAgent, setSelectedAgent] = useState('Todos');
       const [vista, setVista] = useState('bi'); // 'bi' | 'admin'
 
+      // Filtros
+      const [selectedAgent, setSelectedAgent] = useState('Todos');
+      const [estatusSel, setEstatusSel] = useState('Todos');
+      const [busqueda, setBusqueda] = useState('');
+      const [preset, setPreset] = useState('mes');
+      const [desde, setDesde] = useState(rangoPreset('mes')[0]);
+      const [hasta, setHasta] = useState(rangoPreset('mes')[1]);
+      const [orden, setOrden] = useState({ key: 'fecha', dir: 'desc' });
+      const [limite, setLimite] = useState(100);
+
+      // Metas por mes
+      const [mesMeta, setMesMeta] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+      const [metasQ, setMetasQ] = useState({ glob: {}, cat: {} });
+      const [propias, setPropias] = useState({});
+      const [metasBloqueadas, setMetasBloqueadas] = useState(false);
+
       useEffect(() => {
-        const unsub = db.collection('sales')
-          .orderBy('fecha', 'desc')
-          .onSnapshot(
-            snap => {
-               const docs = snap.docs.map(d => ({id: d.id, ...d.data()}));
-               setAllSales(docs);
-               setLoading(false);
-            },
-            error => {
-               console.error("Error al cargar ventas:", error);
-               setLoading(false);
-            }
-          );
+        const unsub = db.collection('sales').orderBy('fecha', 'desc').onSnapshot(
+          snap => { setAllSales(snap.docs.map(d => ({ id: d.id, ...d.data() }))); setLoading(false); },
+          error => { console.error("Error al cargar ventas:", error); setLoading(false); }
+        );
         return () => unsub();
       }, []);
 
-      const agentList = useMemo(() => {
-        const names = allSales.map(getAgentName);
-        return ['Todos', ...new Set(names)].sort();
-      }, [allSales]);
+      useEffect(() => db.collection('agentes').onSnapshot(s => setAgentes(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => {}), []);
 
+      useEffect(() => {
+        const y = mesMeta.getFullYear(), m = mesMeta.getMonth();
+        setMetasQ({ glob: {}, cat: {} });
+        const unsubs = [1, 2].flatMap(q => {
+          const p = `${y}-${m}-${q}`;
+          return [
+            db.collection('metas_globales').doc(p).onSnapshot(d => setMetasQ(prev => ({ ...prev, glob: { ...prev.glob, [q]: d.exists ? d.data() : null } })), () => {}),
+            db.collection('metas_categoria').doc(p).onSnapshot(d => setMetasQ(prev => ({ ...prev, cat: { ...prev.cat, [q]: d.exists ? d.data() : null } })), () => {}),
+          ];
+        });
+        return () => unsubs.forEach(u => u());
+      }, [mesMeta]);
+
+      const listaAgentes = useMemo(() => {
+        const map = {};
+        agentes.forEach(a => { map[a.id] = { ...a }; });
+        allSales.forEach(s => { if (s.userId && !map[s.userId]) map[s.userId] = { id: s.userId, email: s.agentEmail || '', nombre: getAgentName(s) }; });
+        return Object.values(map).map(a => ({ ...a, nombre: a.nombre || (a.email || '').split('@')[0] || 'Agente_' + a.id.substring(0, 4) }));
+      }, [agentes, allSales]);
+      const idsKey = listaAgentes.map(a => a.id).sort().join(',');
+
+      // Metas propias (metas/{uid_año-mes-Q}) de cada agente para el mes elegido
+      useEffect(() => {
+        const y = mesMeta.getFullYear(), m = mesMeta.getMonth();
+        let vivo = true, bloq = false;
+        const ids = idsKey ? idsKey.split(',') : [];
+        Promise.all(ids.flatMap(id => [1, 2].map(q => {
+          const k = `${id}_${y}-${m}-${q}`;
+          return db.collection('metas').doc(k).get().then(d => [k, d.exists ? d.data() : null]).catch(() => { bloq = true; return [k, null]; });
+        }))).then(pares => { if (vivo) { setPropias(Object.fromEntries(pares)); setMetasBloqueadas(bloq); } });
+        return () => { vivo = false; };
+      }, [mesMeta, idsKey]);
+
+      const agentList = useMemo(() => ['Todos', ...new Set(allSales.map(getAgentName))].sort(), [allSales]);
+      const estatusList = useMemo(() => ['Todos', ...new Set(allSales.map(s => s.estatus || 'Sin Estatus'))].sort(), [allSales]);
+
+      // 1) Filtro por fechas (los leads abiertos se arrastran: cuentan si se registraron antes del fin del rango)
+      const rangeSales = useMemo(() => {
+        const d0 = desde ? new Date(desde + 'T00:00:00') : null;
+        const d1 = hasta ? new Date(hasta + 'T23:59:59') : null;
+        return allSales.filter(s => {
+          if (!s.fecha) return false;
+          if (esActivo(s)) return !d1 || parseDate(s.fecha) <= d1;
+          const f = fechaEfectiva(s);
+          return (!d0 || f >= d0) && (!d1 || f <= d1);
+        });
+      }, [allSales, desde, hasta]);
+
+      // 2) + agente, estatus y búsqueda
       const filteredSales = useMemo(() => {
-        if (selectedAgent === 'Todos') return allSales;
-        return allSales.filter(s => getAgentName(s) === selectedAgent);
-      }, [allSales, selectedAgent]);
+        const t = busqueda.trim().toLowerCase();
+        return rangeSales.filter(s =>
+          (selectedAgent === 'Todos' || getAgentName(s) === selectedAgent) &&
+          (estatusSel === 'Todos' || (s.estatus || 'Sin Estatus') === estatusSel) &&
+          (!t || (s.folio || '').toLowerCase().includes(t) || (s.nombre_cliente || '').toLowerCase().includes(t) || String(s.telefono || '').includes(t))
+        );
+      }, [rangeSales, selectedAgent, estatusSel, busqueda]);
 
-      const totalDispersed = filteredSales.filter(s => s.estatus === 'Dispersado').reduce((acc, s) => acc + (Number(s.monto_dispersado) || 0), 0);
-      const totalPipeline = filteredSales.filter(s => !['Dispersado','Rechazado','Cancelado'].includes(s.estatus)).reduce((acc, s) => acc + (Number(s.monto_preaprobado) || 0), 0);
-      const totalActiveLeads = filteredSales.filter(s => !['Dispersado','Rechazado','Cancelado'].includes(s.estatus)).length;
+      const sortedSales = useMemo(() => {
+        const val = (s) => {
+          const k = orden.key;
+          if (k === 'fecha') return fechaEfectiva(s).getTime();
+          if (k === 'cliente') return (s.nombre_cliente || '').toLowerCase();
+          if (k === 'agente') return getAgentName(s).toLowerCase();
+          if (k === 'estatus') return s.estatus || '';
+          return Number(s.estatus === 'Dispersado' ? s.monto_dispersado : s.monto_preaprobado) || 0;
+        };
+        const f = orden.dir === 'asc' ? 1 : -1;
+        return [...filteredSales].sort((a, b) => { const x = val(a), y = val(b); return (x > y ? 1 : x < y ? -1 : 0) * f; });
+      }, [filteredSales, orden]);
 
-      // Data para Gráfico Nativo de Estatus
+      // KPIs
+      const dispersadas = filteredSales.filter(s => s.estatus === 'Dispersado');
+      const activos = filteredSales.filter(esActivo);
+      const totalDispersed = dispersadas.reduce((a, s) => a + (Number(s.monto_dispersado) || 0), 0);
+      const totalPipeline = activos.reduce((a, s) => a + (Number(s.monto_preaprobado) || 0), 0);
+      const nPerdidos = filteredSales.filter(esPerdido).length;
+      const tasaCierre = (dispersadas.length + nPerdidos) > 0 ? Math.round(dispersadas.length / (dispersadas.length + nPerdidos) * 100) : 0;
+      const ticket = dispersadas.length ? totalDispersed / dispersadas.length : 0;
+
       const chartStatusData = useMemo(() => {
-         const counts = {};
-         filteredSales.forEach(s => {
-            counts[s.estatus || 'Sin Estatus'] = (counts[s.estatus || 'Sin Estatus'] || 0) + 1;
-         });
-         return Object.keys(counts).map(key => ({ name: key, Leads: counts[key] })).sort((a,b) => b.Leads - a.Leads);
+        const counts = {};
+        filteredSales.forEach(s => { counts[s.estatus || 'Sin Estatus'] = (counts[s.estatus || 'Sin Estatus'] || 0) + 1; });
+        return Object.keys(counts).map(key => ({ name: key, Leads: counts[key] })).sort((a, b) => b.Leads - a.Leads);
       }, [filteredSales]);
       const maxStatusLeads = Math.max(...chartStatusData.map(d => d.Leads), 1);
 
-      // Data para Gráfico Nativo de Agentes
       const chartAgentData = useMemo(() => {
-         const totals = {};
-         allSales.filter(s => s.estatus === 'Dispersado').forEach(s => {
-            const name = getAgentName(s);
-            totals[name] = (totals[name] || 0) + (Number(s.monto_dispersado) || 0);
-         });
-         return Object.keys(totals).map(key => ({ name: key, value: totals[key] })).sort((a,b) => b.value - a.value);
-      }, [allSales]);
+        const totals = {};
+        rangeSales.filter(s => s.estatus === 'Dispersado').forEach(s => { const n = getAgentName(s); totals[n] = (totals[n] || 0) + (Number(s.monto_dispersado) || 0); });
+        return Object.keys(totals).map(key => ({ name: key, value: totals[key] })).sort((a, b) => b.value - a.value);
+      }, [rangeSales]);
       const maxAgentMonto = Math.max(...chartAgentData.map(d => d.value), 1);
 
-      const COLORS = ['#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#64748b'];
+      // Metas del mes por agente: meta propia > categoría > global (suma de las 2 quincenas)
+      const yMeta = mesMeta.getFullYear(), mMeta = mesMeta.getMonth();
+      const filasMeta = useMemo(() => {
+        const enMes = allSales.filter(s => {
+          if (s.estatus !== 'Dispersado' && !esPerdido(s)) return false;
+          const f = fechaEfectiva(s);
+          return f.getFullYear() === yMeta && f.getMonth() === mMeta;
+        });
+        return listaAgentes.map(a => {
+          const mios = enMes.filter(s => s.userId === a.id);
+          const disp = mios.filter(s => s.estatus === 'Dispersado');
+          const dispersado = disp.reduce((x, s) => x + (Number(s.monto_dispersado) || 0), 0);
+          const meta = [1, 2].reduce((sum, q) => {
+            const own = propias[`${a.id}_${yMeta}-${mMeta}-${q}`];
+            if (own && Number(own.monto) > 0) return sum + Number(own.monto);
+            const c = metasQ.cat[q] && metasQ.cat[q].cats && a.categoria ? Number(metasQ.cat[q].cats[a.categoria]) : 0;
+            if (c > 0) return sum + c;
+            const g = metasQ.glob[q] ? Number(metasQ.glob[q].monto) : 0;
+            return sum + (g > 0 ? g : 0);
+          }, 0);
+          return { ...a, meta, dispersado, ganados: disp.length, tasa: mios.length ? Math.round(disp.length / mios.length * 100) : 0,
+                   pct: meta > 0 ? dispersado / meta * 100 : null, faltante: Math.max(0, meta - dispersado) };
+        }).filter(f => f.activo !== false || f.dispersado > 0).sort((a, b) => b.dispersado - a.dispersado);
+      }, [allSales, listaAgentes, propias, metasQ, yMeta, mMeta]);
+      const totMeta = filasMeta.reduce((a, f) => a + f.meta, 0);
+      const totDisp = filasMeta.reduce((a, f) => a + f.dispersado, 0);
+      const cambiarMes = (dir) => setMesMeta(new Date(yMeta, mMeta + dir, 1));
 
-      const exportToCSV = () => {
-         const headers = ["Fecha", "Folio", "Cliente", "Telefono", "Agente", "Estatus", "Preaprobado", "Dispersado", "Motivo Perdida"];
-         const rows = filteredSales.map(s => [
-            formatDate(s.fecha).replace(',', ''),
-            s.folio || 'N/A', 
-            `"${s.nombre_cliente || ''}"`, 
-            s.telefono || '', 
-            getAgentName(s),
-            s.estatus || '', 
-            s.monto_preaprobado || 0, 
-            s.monto_dispersado || 0,
-            s.motivo_perdida || ''
-         ]);
-         const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(e => e.join(","))].join("\n");
-         const encodedUri = encodeURI(csvContent);
-         const link = document.createElement("a");
-         link.setAttribute("href", encodedUri);
-         link.setAttribute("download", `Data_Ventas_${selectedAgent}_${new Date().getTime()}.csv`);
-         document.body.appendChild(link); link.click(); document.body.removeChild(link);
-      };
+      const cambiarPreset = (p) => { setPreset(p); if (p !== 'custom') { const [a, b] = rangoPreset(p); setDesde(a); setHasta(b); } };
+      const limpiar = () => { setSelectedAgent('Todos'); setEstatusSel('Todos'); setBusqueda(''); cambiarPreset('mes'); setLimite(100); };
+      const ordenar = (key) => setOrden(o => ({ key, dir: o.key === key ? (o.dir === 'asc' ? 'desc' : 'asc') : (key === 'fecha' || key === 'monto' ? 'desc' : 'asc') }));
+      const th = (key, label, right) => (
+        <th onClick={() => ordenar(key)} className={`py-3 px-4 text-xs font-bold text-slate-500 uppercase border-b cursor-pointer select-none hover:text-purple-700 ${right ? 'text-right' : ''}`}>
+          {label}{orden.key === key && <i className={`fas fa-sort-${orden.dir === 'asc' ? 'up' : 'down'} ml-1 text-purple-500`}></i>}
+        </th>
+      );
+
+      const exportDetalle = () => descargarCSV(`Detalle_Ventas_${desde || 'inicio'}_${hasta || 'hoy'}.csv`,
+        ["Fecha registro", "Fecha cierre", "Folio", "Cliente", "Telefono", "Agente", "Estatus", "Preaprobado", "Dispersado", "Motivo perdida"],
+        sortedSales.map(s => [formatDate(s.fecha), esActivo(s) ? '' : formatDate(fechaEfectiva(s)), s.folio || 'N/A', s.nombre_cliente || '', s.telefono || '', getAgentName(s), s.estatus || '', s.monto_preaprobado || 0, s.monto_dispersado || 0, s.motivo_perdida || '']));
+      const exportMetas = () => descargarCSV(`Metas_${yMeta}-${String(mMeta + 1).padStart(2, '0')}.csv`,
+        ["Agente", "Email", "Categoria", "Meta mes", "Dispersado", "% Cumplimiento", "Faltante", "Ganados", "Tasa cierre %"],
+        filasMeta.map(f => [f.nombre, f.email || '', f.categoria || '', f.meta, f.dispersado, f.pct == null ? '' : f.pct.toFixed(1), f.faltante, f.ganados, f.tasa]));
 
       if (loading) return <div className="h-screen flex justify-center items-center font-bold text-slate-400 bg-slate-900"><div className="loader mr-4"></div> Generando BI Dashboard...</div>;
 
+      const lbl = "text-[10px] font-bold text-slate-500 uppercase block mb-1";
+      const inp = "w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm outline-none focus:border-purple-500 bg-white";
+      const kpi = (titulo, valor, color, borde) => (
+        <div className={`bg-white p-4 rounded-xl border border-slate-200 shadow-sm border-l-4 ${borde}`}>
+          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">{titulo}</p>
+          <p className={`text-2xl font-black ${color}`}>{valor}</p>
+        </div>
+      );
+
       return (
         <div className="flex flex-col h-full bg-slate-50">
-          
+
           <div className="bg-purple-900 text-white p-4 flex flex-wrap justify-between items-center shadow z-10 shrink-0 gap-4">
             <div className="flex items-center gap-3">
               <i className="fas fa-chart-pie text-purple-400 text-3xl"></i>
@@ -325,28 +447,11 @@
                  <button onClick={() => setVista('admin')} className={`px-3 py-1.5 rounded text-sm font-bold transition-colors ${vista === 'admin' ? 'bg-white text-purple-900' : 'text-purple-200 hover:bg-purple-700'}`}><i className="fas fa-users-gear md:mr-1.5"></i><span className="hidden md:inline">Administración</span></button>
               </div>
             </div>
-
-            {vista === 'bi' && (
-            <div className="flex items-center gap-4 bg-purple-800 p-2 rounded-lg border border-purple-700">
-               <div className="flex items-center gap-2">
-                 <i className="fas fa-filter text-purple-300"></i>
-                 <select
-                   value={selectedAgent}
-                   onChange={e => setSelectedAgent(e.target.value)}
-                   className="bg-white text-slate-800 text-sm font-bold px-3 py-1.5 rounded outline-none w-48"
-                 >
-                   {agentList.map(agent => <option key={agent} value={agent}>{agent === 'Todos' ? 'Empresa Global' : agent}</option>)}
-                 </select>
-               </div>
-            </div>
-            )}
-
             <div className="flex gap-2">
-               {vista === 'bi' && (
-               <button onClick={exportToCSV} className="bg-green-600 hover:bg-green-500 px-4 py-2 rounded text-sm font-bold flex items-center transition-colors shadow-lg">
-                 <i className="fas fa-file-excel mr-2"></i><span className="hidden md:inline">Descargar CSV</span>
-               </button>
-               )}
+               {vista === 'bi' && (<>
+                 <button onClick={exportDetalle} className="bg-green-600 hover:bg-green-500 px-3 py-2 rounded text-sm font-bold flex items-center transition-colors shadow-lg"><i className="fas fa-file-excel md:mr-2"></i><span className="hidden md:inline">CSV Detalle</span></button>
+                 <button onClick={exportMetas} className="bg-emerald-700 hover:bg-emerald-600 px-3 py-2 rounded text-sm font-bold flex items-center transition-colors shadow-lg"><i className="fas fa-bullseye md:mr-2"></i><span className="hidden md:inline">CSV Metas</span></button>
+               </>)}
                <button onClick={() => window.location.replace("index.html")} className="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded text-sm font-bold flex items-center transition-colors shadow-lg">
                  <i className="fas fa-arrow-left md:mr-2"></i><span className="hidden md:inline">Salir</span>
                </button>
@@ -355,106 +460,152 @@
 
           <div className={`flex-1 overflow-y-auto p-6 flex flex-col gap-6 max-w-7xl mx-auto w-full ${vista === 'bi' ? '' : 'hidden'}`}>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 shrink-0">
-               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-green-500">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Volumen Dispersado</p>
-                  <p className="text-3xl font-black text-green-600">{money(totalDispersed)}</p>
-               </div>
-               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-blue-500">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Pipeline Vivo</p>
-                  <p className="text-3xl font-black text-blue-600">{money(totalPipeline)}</p>
-               </div>
-               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm border-l-4 border-l-purple-500">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Leads en Gestión</p>
-                  <p className="text-3xl font-black text-purple-700">{totalActiveLeads}</p>
-               </div>
+            {/* FILTROS */}
+            <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm shrink-0">
+              <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 items-end">
+                <div><label className={lbl}>Periodo</label>
+                  <select value={preset} onChange={e => cambiarPreset(e.target.value)} className={inp}>
+                    <option value="mes">Este mes</option><option value="mes_ant">Mes anterior</option><option value="quincena">Quincena actual</option>
+                    <option value="7d">Últimos 7 días</option><option value="30d">Últimos 30 días</option><option value="todo">Todo el historial</option><option value="custom">Personalizado</option>
+                  </select></div>
+                <div><label className={lbl}>Desde</label><input type="date" value={desde} onChange={e => { setDesde(e.target.value); setPreset('custom'); }} className={inp} /></div>
+                <div><label className={lbl}>Hasta</label><input type="date" value={hasta} onChange={e => { setHasta(e.target.value); setPreset('custom'); }} className={inp} /></div>
+                <div><label className={lbl}>Agente</label>
+                  <select value={selectedAgent} onChange={e => setSelectedAgent(e.target.value)} className={inp}>{agentList.map(a => <option key={a} value={a}>{a === 'Todos' ? 'Empresa Global' : a}</option>)}</select></div>
+                <div><label className={lbl}>Estatus</label>
+                  <select value={estatusSel} onChange={e => setEstatusSel(e.target.value)} className={inp}>{estatusList.map(e => <option key={e} value={e}>{e}</option>)}</select></div>
+                <div><label className={lbl}>Buscar</label><input value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Folio, cliente, tel." className={inp} /></div>
+                <button onClick={limpiar} className="bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-sm rounded-lg px-3 py-1.5 h-[34px]"><i className="fas fa-rotate-left mr-1.5"></i>Limpiar</button>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-2">Las ventas cerradas se filtran por su fecha de dispersión o resolución. Los leads abiertos se arrastran: cuentan si se registraron antes de la fecha final.</p>
             </div>
 
-            {/* GRÁFICOS NATIVOS A PRUEBA DE CRASHES */}
+            {/* KPIs */}
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 shrink-0">
+              {kpi('Volumen Dispersado', money(totalDispersed), 'text-green-600', 'border-l-green-500')}
+              {kpi('Pipeline Vivo', money(totalPipeline), 'text-blue-600', 'border-l-blue-500')}
+              {kpi('Leads en Gestión', activos.length, 'text-purple-700', 'border-l-purple-500')}
+              {kpi('Tasa de Cierre', tasaCierre + '%', 'text-amber-600', 'border-l-amber-500')}
+              {kpi('Ticket Promedio', money(ticket), 'text-teal-600', 'border-l-teal-500')}
+              {kpi('Registros', filteredSales.length, 'text-slate-700', 'border-l-slate-400')}
+            </div>
+
+            {/* METAS POR MES Y AGENTE */}
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm shrink-0">
+              <div className="p-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center flex-wrap gap-3">
+                <h2 className="font-bold text-slate-700"><i className="fas fa-bullseye mr-2 text-purple-500"></i>Metas por mes y agente</h2>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => cambiarMes(-1)} className="w-8 h-8 rounded bg-slate-100 hover:bg-slate-200 text-slate-600"><i className="fas fa-chevron-left"></i></button>
+                  <span className="font-bold text-sm text-slate-700 w-36 text-center capitalize">{new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric' }).format(mesMeta)}</span>
+                  <button onClick={() => cambiarMes(1)} className="w-8 h-8 rounded bg-slate-100 hover:bg-slate-200 text-slate-600"><i className="fas fa-chevron-right"></i></button>
+                </div>
+              </div>
+              <div className="overflow-auto">
+                <table className="w-full text-left min-w-max">
+                  <thead className="bg-white border-b"><tr>
+                    {['Agente', 'Categoría', 'Meta del mes', 'Dispersado', 'Cumplimiento', 'Faltante', 'Ganados', 'Cierre'].map((h, i) => <th key={h} className={`py-2 px-4 text-xs font-bold text-slate-500 uppercase ${i >= 2 && i !== 4 ? 'text-right' : ''}`}>{h}</th>)}
+                  </tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filasMeta.map(f => (
+                      <tr key={f.id} className="hover:bg-slate-50">
+                        <td className="py-2 px-4"><div className="font-bold text-sm text-slate-800">{f.nombre}</div><div className="text-[11px] text-slate-400">{f.email}</div></td>
+                        <td className="py-2 px-4 text-xs text-slate-500">{f.categoria || '—'}</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold text-slate-600">{f.meta > 0 ? money(f.meta) : <span className="text-slate-300">Sin meta</span>}</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold text-green-600">{money(f.dispersado)}</td>
+                        <td className="py-2 px-4 w-56">
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 bg-slate-100 rounded-full h-2.5"><div className="h-2.5 rounded-full" style={{ width: `${Math.min(100, f.pct || 0)}%`, backgroundColor: colorPct(f.pct) }}></div></div>
+                            <span className="text-xs font-bold w-12 text-right" style={{ color: colorPct(f.pct) }}>{f.pct == null ? '—' : f.pct.toFixed(0) + '%'}</span>
+                          </div>
+                        </td>
+                        <td className="py-2 px-4 text-right text-sm text-slate-500">{f.meta > 0 ? money(f.faltante) : '—'}</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold text-slate-700">{f.ganados}</td>
+                        <td className="py-2 px-4 text-right text-sm text-slate-500">{f.tasa}%</td>
+                      </tr>
+                    ))}
+                    {filasMeta.length === 0 && <tr><td colSpan="8" className="py-8 text-center text-slate-400 font-bold">Sin agentes para este mes.</td></tr>}
+                  </tbody>
+                  {filasMeta.length > 0 && (
+                    <tfoot className="bg-slate-50 border-t-2 border-slate-200"><tr>
+                      <td className="py-2 px-4 font-bold text-sm text-slate-700" colSpan="2">Total equipo</td>
+                      <td className="py-2 px-4 text-right font-bold text-sm text-slate-700">{money(totMeta)}</td>
+                      <td className="py-2 px-4 text-right font-bold text-sm text-green-600">{money(totDisp)}</td>
+                      <td className="py-2 px-4 text-xs font-bold" style={{ color: colorPct(totMeta > 0 ? totDisp / totMeta * 100 : null) }}>{totMeta > 0 ? (totDisp / totMeta * 100).toFixed(0) + '%' : '—'}</td>
+                      <td className="py-2 px-4 text-right text-sm text-slate-500">{money(Math.max(0, totMeta - totDisp))}</td>
+                      <td className="py-2 px-4 text-right font-bold text-sm text-slate-700">{filasMeta.reduce((a, f) => a + f.ganados, 0)}</td>
+                      <td></td>
+                    </tr></tfoot>
+                  )}
+                </table>
+              </div>
+              <p className="text-[11px] text-slate-400 p-3 border-t border-slate-100">Meta del mes = suma de Q1 + Q2, tomando por quincena la meta propia del agente, si no la de su categoría y si no la global.{metasBloqueadas && ' Aviso: no se pudieron leer las metas propias de algunos agentes (reglas de Firestore); en esos casos se usó la meta de categoría o global.'}</p>
+            </div>
+
+            {/* GRÁFICOS */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 shrink-0">
-              
-              {/* Gráfico de Estatus */}
               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                  <h2 className="font-bold text-slate-700 mb-4 text-sm"><i className="fas fa-chart-bar mr-2 text-blue-500"></i>Concentración de Leads por Estatus</h2>
                  <div className="flex flex-col gap-3">
                    {chartStatusData.map((data, i) => (
                      <div key={data.name}>
-                       <div className="flex justify-between text-xs mb-1">
-                         <span className="font-bold text-slate-700 uppercase">{data.name}</span>
-                         <span className="text-slate-500 font-bold">{data.Leads} Leads</span>
-                       </div>
-                       <div className="w-full bg-slate-100 rounded-full h-3">
-                         <div className="h-3 rounded-full transition-all duration-1000" style={{ width: `${(data.Leads / maxStatusLeads) * 100}%`, backgroundColor: COLORS[i % COLORS.length] }}></div>
-                       </div>
+                       <div className="flex justify-between text-xs mb-1"><span className="font-bold text-slate-700 uppercase">{data.name}</span><span className="text-slate-500 font-bold">{data.Leads} Leads</span></div>
+                       <div className="w-full bg-slate-100 rounded-full h-3"><div className="h-3 rounded-full transition-all duration-1000" style={{ width: `${(data.Leads / maxStatusLeads) * 100}%`, backgroundColor: ['#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#64748b'][i % 6] }}></div></div>
                      </div>
                    ))}
                    {chartStatusData.length === 0 && <p className="text-slate-400 text-sm text-center py-4">Sin datos de estatus</p>}
                  </div>
               </div>
-
-              {/* Gráfico de Agentes */}
               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm relative">
-                 <h2 className="font-bold text-slate-700 mb-4 text-sm"><i className="fas fa-trophy mr-2 text-yellow-500"></i>Top Dispersión por Agente</h2>
-                 {selectedAgent !== 'Todos' ? (
+                 <h2 className="font-bold text-slate-700 mb-4 text-sm"><i className="fas fa-trophy mr-2 text-yellow-500"></i>Top Dispersión por Agente (periodo)</h2>
+                 {selectedAgent !== 'Todos' && (
                     <div className="absolute inset-0 flex items-center justify-center bg-white/90 backdrop-blur-sm rounded-xl z-10">
                        <p className="text-slate-600 font-bold text-sm bg-white px-5 py-2 rounded-full shadow border"><i className="fas fa-info-circle mr-2 text-blue-500"></i>Filtra por "Empresa Global" para ver el ranking</p>
                     </div>
-                 ) : null}
-                 
+                 )}
                  <div className="flex flex-col gap-3">
-                   {chartAgentData.map((data, i) => (
+                   {chartAgentData.map(data => (
                      <div key={data.name}>
-                       <div className="flex justify-between text-xs mb-1">
-                         <span className="font-bold text-slate-700">{data.name}</span>
-                         <span className="text-green-600 font-bold">{money(data.value)}</span>
-                       </div>
-                       <div className="w-full bg-slate-100 rounded-full h-3">
-                         <div className="h-3 rounded-full transition-all duration-1000" style={{ width: `${(data.value / maxAgentMonto) * 100}%`, backgroundColor: '#10b981' }}></div>
-                       </div>
+                       <div className="flex justify-between text-xs mb-1"><span className="font-bold text-slate-700">{data.name}</span><span className="text-green-600 font-bold">{money(data.value)}</span></div>
+                       <div className="w-full bg-slate-100 rounded-full h-3"><div className="h-3 rounded-full transition-all duration-1000" style={{ width: `${(data.value / maxAgentMonto) * 100}%`, backgroundColor: '#10b981' }}></div></div>
                      </div>
                    ))}
-                   {chartAgentData.length === 0 && <p className="text-slate-400 text-sm text-center py-4">Nadie ha dispersado aún</p>}
+                   {chartAgentData.length === 0 && <p className="text-slate-400 text-sm text-center py-4">Nadie ha dispersado en este periodo</p>}
                  </div>
               </div>
-
             </div>
 
+            {/* TABLA DETALLE */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm flex-1 flex flex-col min-h-[400px]">
                <div className="p-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center">
-                  <h2 className="font-bold text-slate-700"><i className="fas fa-table mr-2 text-slate-500"></i>Tabla de Datos Filtrada</h2>
+                  <h2 className="font-bold text-slate-700"><i className="fas fa-table mr-2 text-slate-500"></i>Detalle de Ventas</h2>
                   <span className="text-xs font-bold bg-purple-100 text-purple-700 px-3 py-1 rounded-full">{filteredSales.length} Registros</span>
                </div>
                <div className="overflow-auto flex-1">
                  <table className="w-full text-left border-collapse min-w-max">
                    <thead className="bg-white sticky top-0 z-10 shadow-sm">
                      <tr>
-                       <th className="py-3 px-4 text-xs font-bold text-slate-500 uppercase border-b">Fecha / Folio</th>
-                       <th className="py-3 px-4 text-xs font-bold text-slate-500 uppercase border-b">Cliente</th>
-                       <th className="py-3 px-4 text-xs font-bold text-slate-500 uppercase border-b">Agente</th>
-                       <th className="py-3 px-4 text-xs font-bold text-slate-500 uppercase border-b">Estatus</th>
-                       <th className="py-3 px-4 text-xs font-bold text-slate-500 uppercase text-right border-b">Preaprobado</th>
+                       {th('fecha', 'Fecha / Folio')}
+                       {th('cliente', 'Cliente')}
+                       {th('agente', 'Agente')}
+                       {th('estatus', 'Estatus')}
+                       {th('monto', 'Monto', true)}
                      </tr>
                    </thead>
                    <tbody className="divide-y divide-slate-100">
-                     {filteredSales.map(sale => (
+                     {sortedSales.slice(0, limite).map(sale => (
                        <tr key={sale.id} className="hover:bg-slate-50 transition-colors">
                          <td className="py-3 px-4">
                            <div className="font-mono text-xs font-bold text-slate-700">{sale.folio || 'Sin Folio'}</div>
-                           <div className="text-[10px] text-slate-400">{formatDate(sale.fecha)}</div>
+                           <div className="text-[10px] text-slate-400">Reg: {formatDate(sale.fecha)}</div>
+                           {!esActivo(sale) && <div className="text-[10px] text-slate-400">Cierre: {formatDate(fechaEfectiva(sale))}</div>}
                          </td>
                          <td className="py-3 px-4">
                            <div className="font-bold text-sm text-slate-800">{sale.nombre_cliente}</div>
                            {sale.telefono && <div className="text-[10px] text-slate-500 mt-1"><i className="fas fa-phone mr-1"></i>{sale.telefono}</div>}
                          </td>
+                         <td className="py-3 px-4"><span className="text-xs font-bold text-purple-700 bg-purple-50 px-2 py-1 rounded-md border border-purple-100">{getAgentName(sale)}</span></td>
                          <td className="py-3 px-4">
-                           <span className="text-xs font-bold text-purple-700 bg-purple-50 px-2 py-1 rounded-md border border-purple-100">
-                             {getAgentName(sale)}
-                           </span>
-                         </td>
-                         <td className="py-3 px-4">
-                           <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${sale.estatus === 'Dispersado' ? 'bg-green-100 text-green-700' : sale.estatus === 'Rechazado' || sale.estatus === 'Cancelado' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}>
-                             {sale.estatus || 'Sin estatus'}
-                           </span>
+                           <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${sale.estatus === 'Dispersado' ? 'bg-green-100 text-green-700' : esPerdido(sale) ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}>{sale.estatus || 'Sin estatus'}</span>
                            {sale.motivo_perdida && <div className="text-[10px] text-red-500 mt-1 font-medium truncate max-w-[120px]" title={sale.motivo_perdida}>{sale.motivo_perdida}</div>}
                          </td>
                          <td className="py-3 px-4 text-right font-bold text-sm text-slate-600">
@@ -463,11 +614,12 @@
                          </td>
                        </tr>
                      ))}
-                     {filteredSales.length === 0 && (
-                        <tr><td colSpan="5" className="py-8 text-center text-slate-400 font-bold">No hay registros para este filtro.</td></tr>
-                     )}
+                     {filteredSales.length === 0 && <tr><td colSpan="5" className="py-8 text-center text-slate-400 font-bold">No hay registros para estos filtros.</td></tr>}
                    </tbody>
                  </table>
+                 {sortedSales.length > limite && (
+                   <div className="p-4 text-center"><button onClick={() => setLimite(l => l + 200)} className="bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold px-5 py-2 rounded-lg">Ver más ({sortedSales.length - limite} restantes)</button></div>
+                 )}
                </div>
             </div>
 
