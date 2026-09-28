@@ -229,7 +229,6 @@
     const AdminDashboard = ({ user }) => {
       const [allSales, setAllSales] = useState([]);
       const [loading, setLoading] = useState(true);
-      const [isAdmin, setIsAdmin] = useState(true); 
       
       const [selectedAgent, setSelectedAgent] = useState('Todos');
       const [vista, setVista] = useState('bi'); // 'bi' | 'admin'
@@ -244,8 +243,7 @@
                setLoading(false);
             },
             error => {
-               console.error("Error de permisos:", error);
-               setIsAdmin(false);
+               console.error("Error al cargar ventas:", error);
                setLoading(false);
             }
           );
@@ -309,17 +307,6 @@
          link.setAttribute("download", `Data_Ventas_${selectedAgent}_${new Date().getTime()}.csv`);
          document.body.appendChild(link); link.click(); document.body.removeChild(link);
       };
-
-      if (!isAdmin) {
-         return (
-            <div className="h-screen flex flex-col items-center justify-center bg-slate-900 text-white p-6 text-center">
-               <i className="fas fa-lock text-6xl text-red-500 mb-4"></i>
-               <h1 className="text-3xl font-bold mb-2">Acceso Denegado</h1>
-               <p className="text-slate-400 max-w-md">No tienes los privilegios de Supervisor.</p>
-               <button onClick={() => window.location.replace("index.html")} className="mt-6 bg-blue-600 px-6 py-2 rounded font-bold hover:bg-blue-700">Volver al Tablero</button>
-            </div>
-         );
-      }
 
       if (loading) return <div className="h-screen flex justify-center items-center font-bold text-slate-400 bg-slate-900"><div className="loader mr-4"></div> Generando BI Dashboard...</div>;
 
