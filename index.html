@@ -36,6 +36,8 @@
     .glass-nav { background: rgba(255,255,255,0.72); backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%); }
     .loader { border: 3px solid rgba(120,120,128,0.2); border-top: 3px solid var(--ios-blue); border-radius: 50%; width: 38px; height: 38px; animation: spin 0.9s linear infinite; }
     @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    @keyframes snowfall { 0% { transform: translateY(-5vh) translateX(0); opacity: 0; } 8% { opacity: 1; } 92% { opacity: 1; } 100% { transform: translateY(105vh) translateX(var(--drift)); opacity: 0; } }
+    .snowflake { position: absolute; top: 0; border-radius: 50%; background: rgba(0,122,255,0.35); animation: snowfall linear infinite; }
     .dragging { opacity: 0.4; transform: scale(0.97); }
     .drag-over { background-color: rgba(0,122,255,0.06) !important; box-shadow: inset 0 0 0 2px rgba(0,122,255,0.35); }
     .ios-card { transition: transform .18s ease, box-shadow .2s ease; }
@@ -1112,6 +1114,54 @@
       );
     };
 
+    // ===== Efecto navideño: nieve sutil + saludo de temporada — activo solo en diciembre =====
+    const esTemporadaNavidena = () => new Date().getMonth() === 11; // se apaga solo a partir del 1 de enero
+
+    const SnowEffect = () => {
+      if (!esTemporadaNavidena()) return null;
+      const copos = useMemo(() => Array.from({ length: 28 }, (_, i) => ({
+        id: i,
+        left: Math.random() * 100,
+        size: 3 + Math.random() * 5,
+        duration: 9 + Math.random() * 10,
+        delay: -(Math.random() * 18),
+        drift: `${(Math.random() * 60 - 30).toFixed(0)}px`,
+        opacity: 0.25 + Math.random() * 0.4,
+      })), []);
+      return (
+        <div className="fixed inset-0 z-20 pointer-events-none overflow-hidden" aria-hidden="true">
+          {copos.map(c => (
+            <span key={c.id} className="snowflake" style={{
+              left: `${c.left}%`, width: c.size, height: c.size,
+              animationDuration: `${c.duration}s`, animationDelay: `${c.delay}s`,
+              opacity: c.opacity, '--drift': c.drift,
+            }} />
+          ))}
+        </div>
+      );
+    };
+
+    const HolidayGreeting = ({ user }) => {
+      const [visible, setVisible] = useState(false);
+      useEffect(() => {
+        if (!esTemporadaNavidena() || !user || !user.uid) return;
+        const key = `saludo_navideno_${user.uid}_${new Date().getFullYear()}`;
+        if (!localStorage.getItem(key)) { setVisible(true); localStorage.setItem(key, '1'); }
+      }, [user]);
+      if (!visible) return null;
+      const nombre = user.email ? user.email.split('@')[0] : 'equipo';
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(255,255,255,0.72)', backdropFilter: 'blur(18px) saturate(160%)', WebkitBackdropFilter: 'blur(18px) saturate(160%)' }}
+          onClick={() => setVisible(false)}>
+          <div className="text-center select-none">
+            <div className="text-5xl mb-4">❄️</div>
+            <p className="text-3xl font-semibold text-[#1C1C1E] tracking-tight capitalize" style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}>Felices fiestas, {nombre}</p>
+            <p className="text-[13px] text-[#8E8E93] mt-3">Toca para continuar</p>
+          </div>
+        </div>
+      );
+    };
+
     // ===== Footer "Powered by Kodialabs" — pill minimalista con glass, solo vista de agentes =====
     const KodialabsFooter = () => (
       <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex justify-center">
@@ -1774,6 +1824,9 @@
           </div>
 
           <KodialabsFooter />
+
+          <SnowEffect />
+          <HolidayGreeting user={user} />
 
           <QuizUX user={user} />
           <SuggestionBox user={user} />
