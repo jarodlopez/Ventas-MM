@@ -226,6 +226,172 @@
       );
     };
 
+    // ===== Panel de Reportería Admin: resumen ejecutivo por agente/categoría y motivos de pérdida =====
+    const ReportesPanel = ({ allSales, listaAgentes, vista }) => {
+      const [preset, setPreset] = useState('mes');
+      const [desde, setDesde] = useState(rangoPreset('mes')[0]);
+      const [hasta, setHasta] = useState(rangoPreset('mes')[1]);
+
+      if (vista !== 'reportes') return null;
+
+      const cambiarPreset = (p) => { setPreset(p); if (p !== 'custom') { const [a, b] = rangoPreset(p); setDesde(a); setHasta(b); } };
+
+      const enRango = useMemo(() => {
+        const d0 = desde ? new Date(desde + 'T00:00:00') : null;
+        const d1 = hasta ? new Date(hasta + 'T23:59:59') : null;
+        return allSales.filter(s => {
+          if (!s.fecha) return false;
+          const f = fechaEfectiva(s);
+          return (!d0 || f >= d0) && (!d1 || f <= d1);
+        });
+      }, [allSales, desde, hasta]);
+
+      const agentesMap = {};
+      listaAgentes.forEach(a => { agentesMap[a.id] = a; });
+
+      const porAgente = useMemo(() => {
+        const acc = {};
+        enRango.forEach(s => {
+          const key = s.userId || getAgentName(s);
+          if (!acc[key]) acc[key] = { nombre: (agentesMap[key] && agentesMap[key].nombre) || getAgentName(s), categoria: (agentesMap[key] && agentesMap[key].categoria) || '—', leads: 0, ganados: 0, perdidos: 0, dispersado: 0 };
+          acc[key].leads++;
+          if (s.estatus === 'Dispersado') { acc[key].ganados++; acc[key].dispersado += Number(s.monto_dispersado) || 0; }
+          else if (esPerdido(s)) acc[key].perdidos++;
+        });
+        return Object.values(acc).map(a => ({ ...a, tasa: (a.ganados + a.perdidos) > 0 ? Math.round(a.ganados / (a.ganados + a.perdidos) * 100) : 0, ticket: a.ganados ? a.dispersado / a.ganados : 0 }))
+          .sort((a, b) => b.dispersado - a.dispersado);
+      }, [enRango, listaAgentes]);
+
+      const porCategoria = useMemo(() => {
+        const acc = {};
+        enRango.forEach(s => {
+          const cat = (agentesMap[s.userId] && agentesMap[s.userId].categoria) || 'Sin categoría';
+          if (!acc[cat]) acc[cat] = { categoria: cat, leads: 0, ganados: 0, perdidos: 0, dispersado: 0 };
+          acc[cat].leads++;
+          if (s.estatus === 'Dispersado') { acc[cat].ganados++; acc[cat].dispersado += Number(s.monto_dispersado) || 0; }
+          else if (esPerdido(s)) acc[cat].perdidos++;
+        });
+        return Object.values(acc).map(c => ({ ...c, tasa: (c.ganados + c.perdidos) > 0 ? Math.round(c.ganados / (c.ganados + c.perdidos) * 100) : 0 }))
+          .sort((a, b) => b.dispersado - a.dispersado);
+      }, [enRango, listaAgentes]);
+
+      const motivosPerdida = useMemo(() => {
+        const acc = {};
+        enRango.filter(esPerdido).forEach(s => { const m = s.motivo_perdida || 'Sin motivo registrado'; acc[m] = (acc[m] || 0) + 1; });
+        return Object.entries(acc).map(([motivo, n]) => ({ motivo, n })).sort((a, b) => b.n - a.n);
+      }, [enRango]);
+
+      const totLeads = porAgente.reduce((a, r) => a + r.leads, 0);
+      const totDisp = porAgente.reduce((a, r) => a + r.dispersado, 0);
+      const totGanados = porAgente.reduce((a, r) => a + r.ganados, 0);
+      const totPerdidos = porAgente.reduce((a, r) => a + r.perdidos, 0);
+      const tasaGlobal = (totGanados + totPerdidos) > 0 ? Math.round(totGanados / (totGanados + totPerdidos) * 100) : 0;
+
+      const exportReporte = () => descargarCSV(`Reporte_Admin_${desde || 'inicio'}_${hasta || 'hoy'}.csv`,
+        ["Agente", "Categoría", "Leads", "Ganados", "Perdidos", "Tasa cierre %", "Dispersado", "Ticket promedio"],
+        porAgente.map(r => [r.nombre, r.categoria, r.leads, r.ganados, r.perdidos, r.tasa, r.dispersado, Math.round(r.ticket)]));
+
+      return (
+        <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-6 max-w-6xl mx-auto w-full">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-wrap gap-3 items-end justify-between">
+            <div className="flex flex-wrap gap-3 items-end">
+              <div><label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Periodo</label>
+                <select value={preset} onChange={e => cambiarPreset(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-purple-500 bg-white">
+                  <option value="mes">Este mes</option><option value="mes_ant">Mes anterior</option><option value="quincena">Quincena actual</option>
+                  <option value="7d">Últimos 7 días</option><option value="30d">Últimos 30 días</option><option value="todo">Todo el historial</option><option value="custom">Personalizado</option>
+                </select></div>
+              <div><label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Desde</label><input type="date" value={desde} onChange={e => { setDesde(e.target.value); setPreset('custom'); }} className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-purple-500" /></div>
+              <div><label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Hasta</label><input type="date" value={hasta} onChange={e => { setHasta(e.target.value); setPreset('custom'); }} className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-purple-500" /></div>
+            </div>
+            <button onClick={exportReporte} className="bg-emerald-700 hover:bg-emerald-600 text-white font-bold px-4 py-2 rounded-lg text-sm transition-colors"><i className="fas fa-file-excel mr-2"></i>Exportar reporte CSV</button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            {[
+              ['Leads en periodo', totLeads, 'text-slate-700', 'border-l-slate-400'],
+              ['Ganados', totGanados, 'text-green-600', 'border-l-green-500'],
+              ['Perdidos', totPerdidos, 'text-red-600', 'border-l-red-500'],
+              ['Tasa de cierre', tasaGlobal + '%', 'text-amber-600', 'border-l-amber-500'],
+              ['Dispersado total', money(totDisp), 'text-purple-700', 'border-l-purple-500'],
+            ].map(([t, v, c, b]) => (
+              <div key={t} className={`bg-white p-4 rounded-xl border border-slate-200 shadow-sm border-l-4 ${b}`}>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">{t}</p>
+                <p className={`text-2xl font-black ${c}`}>{v}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm">
+            <div className="p-4 border-b border-slate-200 bg-slate-50"><h2 className="font-bold text-slate-700"><i className="fas fa-user-chart mr-2 text-purple-500"></i>Resumen por agente</h2></div>
+            <div className="overflow-auto">
+              <table className="w-full text-left min-w-max">
+                <thead className="bg-white border-b"><tr>
+                  {['Agente', 'Categoría', 'Leads', 'Ganados', 'Perdidos', 'Tasa cierre', 'Dispersado', 'Ticket prom.'].map((h, i) => <th key={h} className={`py-2 px-4 text-xs font-bold text-slate-500 uppercase ${i >= 2 ? 'text-right' : ''}`}>{h}</th>)}
+                </tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {porAgente.map(r => (
+                    <tr key={r.nombre} className="hover:bg-slate-50">
+                      <td className="py-2 px-4 font-bold text-sm text-slate-800">{r.nombre}</td>
+                      <td className="py-2 px-4 text-xs text-slate-500">{r.categoria}</td>
+                      <td className="py-2 px-4 text-right text-sm text-slate-600">{r.leads}</td>
+                      <td className="py-2 px-4 text-right text-sm font-bold text-green-600">{r.ganados}</td>
+                      <td className="py-2 px-4 text-right text-sm text-red-500">{r.perdidos}</td>
+                      <td className="py-2 px-4 text-right text-sm font-bold" style={{ color: colorPct(r.tasa) }}>{r.tasa}%</td>
+                      <td className="py-2 px-4 text-right text-sm font-bold text-slate-700">{money(r.dispersado)}</td>
+                      <td className="py-2 px-4 text-right text-sm text-slate-500">{money(r.ticket)}</td>
+                    </tr>
+                  ))}
+                  {porAgente.length === 0 && <tr><td colSpan="8" className="py-8 text-center text-slate-400 font-bold">Sin datos en este periodo.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm">
+              <div className="p-4 border-b border-slate-200 bg-slate-50"><h2 className="font-bold text-slate-700"><i className="fas fa-tags mr-2 text-purple-500"></i>Resumen por categoría</h2></div>
+              <div className="overflow-auto">
+                <table className="w-full text-left min-w-max">
+                  <thead className="bg-white border-b"><tr>
+                    {['Categoría', 'Leads', 'Ganados', 'Tasa', 'Dispersado'].map((h, i) => <th key={h} className={`py-2 px-4 text-xs font-bold text-slate-500 uppercase ${i >= 1 ? 'text-right' : ''}`}>{h}</th>)}
+                  </tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {porCategoria.map(c => (
+                      <tr key={c.categoria} className="hover:bg-slate-50">
+                        <td className="py-2 px-4 font-bold text-sm text-slate-800">{c.categoria}</td>
+                        <td className="py-2 px-4 text-right text-sm text-slate-600">{c.leads}</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold text-green-600">{c.ganados}</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold" style={{ color: colorPct(c.tasa) }}>{c.tasa}%</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold text-slate-700">{money(c.dispersado)}</td>
+                      </tr>
+                    ))}
+                    {porCategoria.length === 0 && <tr><td colSpan="5" className="py-8 text-center text-slate-400 font-bold">Sin datos.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm">
+              <div className="p-4 border-b border-slate-200 bg-slate-50"><h2 className="font-bold text-slate-700"><i className="fas fa-triangle-exclamation mr-2 text-red-500"></i>Motivos de pérdida</h2></div>
+              <div className="overflow-auto max-h-80">
+                <table className="w-full text-left min-w-max">
+                  <tbody className="divide-y divide-slate-100">
+                    {motivosPerdida.map(m => (
+                      <tr key={m.motivo} className="hover:bg-slate-50">
+                        <td className="py-2 px-4 text-sm text-slate-700">{m.motivo}</td>
+                        <td className="py-2 px-4 text-right text-sm font-bold text-red-600">{m.n}</td>
+                      </tr>
+                    ))}
+                    {motivosPerdida.length === 0 && <tr><td className="py-8 text-center text-slate-400 font-bold">Sin pérdidas en este periodo.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
     // ===== Helpers BI =====
     const PERDIDOS = ['Rechazado', 'Cancelado', 'Expirado'];
     const esPerdido = s => PERDIDOS.includes(s.estatus);
@@ -445,6 +611,7 @@
               <div className="flex items-center gap-1 bg-purple-800 rounded-lg p-1 ml-2">
                  <button onClick={() => setVista('bi')} className={`px-3 py-1.5 rounded text-sm font-bold transition-colors ${vista === 'bi' ? 'bg-white text-purple-900' : 'text-purple-200 hover:bg-purple-700'}`}><i className="fas fa-chart-pie md:mr-1.5"></i><span className="hidden md:inline">BI</span></button>
                  <button onClick={() => setVista('admin')} className={`px-3 py-1.5 rounded text-sm font-bold transition-colors ${vista === 'admin' ? 'bg-white text-purple-900' : 'text-purple-200 hover:bg-purple-700'}`}><i className="fas fa-users-gear md:mr-1.5"></i><span className="hidden md:inline">Administración</span></button>
+                 <button onClick={() => setVista('reportes')} className={`px-3 py-1.5 rounded text-sm font-bold transition-colors ${vista === 'reportes' ? 'bg-white text-purple-900' : 'text-purple-200 hover:bg-purple-700'}`}><i className="fas fa-file-lines md:mr-1.5"></i><span className="hidden md:inline">Reportes</span></button>
               </div>
             </div>
             <div className="flex gap-2">
@@ -626,6 +793,7 @@
           </div>
 
           <AdminPanel allSales={allSales} vista={vista} />
+          <ReportesPanel allSales={allSales} listaAgentes={listaAgentes} vista={vista} />
         </div>
       );
     };
