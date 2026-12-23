@@ -1112,6 +1112,143 @@
       );
     };
 
+    // ===== Footer "Powered by Kodialabs" — pill minimalista con glass, solo vista de agentes =====
+    const KodialabsFooter = () => (
+      <div className="w-full flex justify-center py-2 shrink-0">
+        <a
+          href="https://kodialabs-chi.vercel.app"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center gap-1.5 px-3 py-1 rounded-full transition-transform hover:scale-[1.03] active:scale-[0.97]"
+          style={{ background: 'rgba(5,5,5,0.86)', backdropFilter: 'blur(14px) saturate(160%)', WebkitBackdropFilter: 'blur(14px) saturate(160%)', boxShadow: '0 2px 10px rgba(0,0,0,0.18)' }}
+        >
+          <span className="text-[9px] font-medium tracking-wide" style={{ color: 'rgba(255,255,255,0.55)' }}>Powered by</span>
+          <img src="kodialabs-logo.png" alt="Kodialabs" className="h-[11px] w-auto object-contain" />
+        </a>
+      </div>
+    );
+
+    // ===== Quiz único de experiencia de uso (se muestra una sola vez por agente) =====
+    const EMOJI_ESCALA = ['😡', '😕', '😐', '🙂', '😄'];
+    const QuizUX = ({ user }) => {
+      const [visible, setVisible] = useState(false);
+      const [facilidad, setFacilidad] = useState(0);
+      const [confianza, setConfianza] = useState(0);
+      const [comentario, setComentario] = useState('');
+      const [enviando, setEnviando] = useState(false);
+
+      useEffect(() => {
+        if (!user || !user.uid) return;
+        db.collection('encuestas_ux').doc(user.uid).get()
+          .then(doc => setVisible(!doc.exists))
+          .catch(() => {});
+      }, [user]);
+
+      if (!visible) return null;
+
+      const puedeEnviar = facilidad > 0 && confianza > 0;
+      const enviar = () => {
+        if (!puedeEnviar || enviando) return;
+        setEnviando(true);
+        db.collection('encuestas_ux').doc(user.uid).set({
+          email: user.email || '', facilidad, confianza, comentario: comentario.trim(), fecha: new Date().toISOString(),
+        }).then(() => setVisible(false)).catch(() => setEnviando(false));
+      };
+
+      const EscalaFila = ({ label, valor, onSelect }) => (
+        <div>
+          <p className="text-[13px] font-medium text-[#1C1C1E] mb-2">{label}</p>
+          <div className="flex gap-2 justify-between">
+            {EMOJI_ESCALA.map((e, i) => {
+              const n = i + 1;
+              const activo = valor === n;
+              return (
+                <button key={n} type="button" onClick={() => onSelect(n)}
+                  className={`flex-1 text-xl py-2 rounded-2xl transition-all ${activo ? 'bg-[#007AFF]/15 scale-110' : 'hover:bg-black/5'}`}>
+                  {e}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 glass-modal">
+          <div className="w-full max-w-sm rounded-[28px] p-6 flex flex-col gap-5"
+            style={{ background: 'rgba(255,255,255,0.78)', backdropFilter: 'blur(28px) saturate(180%)', WebkitBackdropFilter: 'blur(28px) saturate(180%)', border: '1px solid rgba(255,255,255,0.6)', boxShadow: '0 20px 60px rgba(0,0,0,0.25)' }}>
+            <div className="text-center">
+              <p className="text-lg font-semibold text-[#1C1C1E] tracking-tight">¿Nos ayudas con 3 preguntas?</p>
+              <p className="text-[12px] text-[#8E8E93] mt-0.5">Toma 20 segundos · solo una vez</p>
+            </div>
+
+            <EscalaFila label="¿Qué tan fácil es usar el panel en tu día a día?" valor={facilidad} onSelect={setFacilidad} />
+            <EscalaFila label="¿Qué tanto confías en los datos que ves aquí?" valor={confianza} onSelect={setConfianza} />
+
+            <div>
+              <p className="text-[13px] font-medium text-[#1C1C1E] mb-2">¿Qué se te complica o te gustaría que fuera más rápido? <span className="text-[#8E8E93] font-normal">(opcional)</span></p>
+              <textarea value={comentario} onChange={e => setComentario(e.target.value)} rows={2} placeholder="Escribe aquí..."
+                className="w-full bg-white/70 border border-black/5 rounded-2xl px-3 py-2 text-sm outline-none focus:border-[#007AFF] transition-colors resize-none" />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button onClick={() => setVisible(false)} className="flex-1 py-2.5 rounded-2xl text-sm font-medium text-[#8E8E93] hover:bg-black/5 transition-colors">Ahora no</button>
+              <button onClick={enviar} disabled={!puedeEnviar || enviando}
+                className="flex-1 py-2.5 rounded-2xl text-sm font-semibold text-white bg-[#007AFF] hover:bg-[#0070E0] active:scale-[0.98] transition-all disabled:opacity-40 disabled:active:scale-100">
+                {enviando ? 'Enviando…' : 'Enviar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    // ===== Cajón de sugerencias de funciones (siempre disponible, botón flotante) =====
+    const SuggestionBox = ({ user }) => {
+      const [abierto, setAbierto] = useState(false);
+      const [texto, setTexto] = useState('');
+      const [enviando, setEnviando] = useState(false);
+      const [enviado, setEnviado] = useState(false);
+
+      const enviar = () => {
+        const t = texto.trim();
+        if (!t || enviando) return;
+        setEnviando(true);
+        db.collection('sugerencias').add({ uid: user.uid, email: user.email || '', texto: t, fecha: new Date().toISOString() })
+          .then(() => { setEnviado(true); setTexto(''); setEnviando(false); setTimeout(() => { setEnviado(false); setAbierto(false); }, 1400); })
+          .catch(() => setEnviando(false));
+      };
+
+      return (
+        <div className="fixed bottom-16 right-4 z-40 flex flex-col items-end gap-2">
+          {abierto && (
+            <div className="w-72 rounded-3xl p-4 flex flex-col gap-3"
+              style={{ background: 'rgba(255,255,255,0.8)', backdropFilter: 'blur(28px) saturate(180%)', WebkitBackdropFilter: 'blur(28px) saturate(180%)', border: '1px solid rgba(255,255,255,0.6)', boxShadow: '0 16px 44px rgba(0,0,0,0.22)' }}>
+              {enviado ? (
+                <p className="text-sm font-medium text-[#34C759] text-center py-3"><i className="fas fa-check-circle mr-1.5"></i>¡Gracias por tu idea!</p>
+              ) : (<>
+                <p className="text-sm font-semibold text-[#1C1C1E]">¿Qué función te gustaría que tuviera el panel?</p>
+                <textarea value={texto} onChange={e => setTexto(e.target.value)} rows={3} placeholder="Cuéntanos tu idea..."
+                  className="w-full bg-white/70 border border-black/5 rounded-2xl px-3 py-2 text-sm outline-none focus:border-[#007AFF] transition-colors resize-none" />
+                <div className="flex gap-2">
+                  <button onClick={() => setAbierto(false)} className="flex-1 py-2 rounded-2xl text-sm font-medium text-[#8E8E93] hover:bg-black/5 transition-colors">Cerrar</button>
+                  <button onClick={enviar} disabled={!texto.trim() || enviando}
+                    className="flex-1 py-2 rounded-2xl text-sm font-semibold text-white bg-[#007AFF] hover:bg-[#0070E0] active:scale-[0.98] transition-all disabled:opacity-40">
+                    {enviando ? 'Enviando…' : 'Enviar'}
+                  </button>
+                </div>
+              </>)}
+            </div>
+          )}
+          <button onClick={() => setAbierto(a => !a)} title="Sugerir función"
+            className="w-12 h-12 rounded-full flex items-center justify-center text-[#007AFF] transition-transform hover:scale-105 active:scale-95"
+            style={{ background: 'rgba(255,255,255,0.78)', backdropFilter: 'blur(20px) saturate(180%)', WebkitBackdropFilter: 'blur(20px) saturate(180%)', border: '1px solid rgba(255,255,255,0.6)', boxShadow: '0 8px 24px rgba(0,0,0,0.18)' }}>
+            <i className="fas fa-lightbulb text-lg"></i>
+          </button>
+        </div>
+      );
+    };
+
     const App = ({ user }) => {
       const [currentDate, setCurrentDate] = useState(new Date());
       const [currentQuincena, setCurrentQuincena] = useState(new Date().getDate() <= 15 ? 1 : 2);
@@ -1635,6 +1772,11 @@
                );
              })}
           </div>
+
+          <KodialabsFooter />
+
+          <QuizUX user={user} />
+          <SuggestionBox user={user} />
 
           {acceptOfferData && (
             <div className="fixed inset-0 glass-modal z-50 flex items-center justify-center p-4">
