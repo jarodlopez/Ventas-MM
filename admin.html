@@ -798,21 +798,9 @@
       );
     };
 
-    const MainWrapper = () => {
-      const [user, setUser] = useState(null);
-      const [loadingAuth, setLoadingAuth] = useState(true);
-
-      useEffect(() => {
-        return auth.onAuthStateChanged((u) => {
-          if (!u) window.location.replace("index.html");
-          else { setUser(u); setLoadingAuth(false); }
-        });
-      }, []);
-
-      if (loadingAuth) return <div className="h-screen bg-slate-900 flex justify-center items-center text-white font-bold"><div className="loader mr-4"></div>Verificando seguridad...</div>;
-      
-      return <AdminDashboard user={user} />;
-    };
+    // Nota: herramienta interna en pruebas — sin pantalla de login.
+    // Si la carga de datos falla, revisa las reglas de Firestore (deben permitir lectura sin auth).
+    const MainWrapper = () => <AdminDashboard user={null} />;
 
     const root = ReactDOM.createRoot(document.getElementById('root'));
     root.render(<MainWrapper />);
