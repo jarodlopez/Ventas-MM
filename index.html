@@ -1114,12 +1114,12 @@
 
     // ===== Footer "Powered by Kodialabs" — pill minimalista con glass, solo vista de agentes =====
     const KodialabsFooter = () => (
-      <div className="w-full flex justify-center py-2 shrink-0">
+      <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex justify-center">
         <a
           href="https://kodialabs-chi.vercel.app"
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-1.5 px-3 py-1 rounded-full transition-transform hover:scale-[1.03] active:scale-[0.97]"
+          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-full transition-transform hover:scale-[1.03] active:scale-[0.97]"
           style={{ background: 'rgba(5,5,5,0.86)', backdropFilter: 'blur(14px) saturate(160%)', WebkitBackdropFilter: 'blur(14px) saturate(160%)', boxShadow: '0 2px 10px rgba(0,0,0,0.18)' }}
         >
           <span className="text-[9px] font-medium tracking-wide" style={{ color: 'rgba(255,255,255,0.55)' }}>Powered by</span>
